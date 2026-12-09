@@ -210,6 +210,17 @@ export interface HandlerOptions<
     | undefined
     | null;
   /**
+   * The interval, in milliseconds, at which the server sends a
+   * keep-alive comment to every open event stream. Some browsers and
+   * proxies close event streams that stay quiet for too long, in which
+   * case this can be lowered.
+   *
+   * Set to `0` to disable keep-alive comments altogether.
+   *
+   * @default 12000 // 12 seconds
+   */
+  keepAlive?: number;
+  /**
    * Called when a new event stream is connecting BEFORE it is accepted.
    * By accepted, its meant the server processed the request and responded
    * with a 200 (OK), alongside flushing the necessary event stream headers.
@@ -379,6 +390,7 @@ export function createHandler<
         return v.toString(16);
       });
     },
+    keepAlive = 12_000,
     onConnect,
     context,
     onSubscribe,
@@ -515,8 +527,9 @@ export function createHandler<
         // dont accept the header flush
         msgs.next(':\n\n');
 
-        // ping client every 12 seconds to keep the connection alive
-        pinger = setInterval(() => msgs.next(':\n\n'), 12_000);
+        // ping client every `keepAlive` milliseconds to keep the connection alive
+        if (keepAlive > 0)
+          pinger = setInterval(() => msgs.next(':\n\n'), keepAlive);
 
         return msgs.iterator;
       },
