@@ -729,3 +729,83 @@ describe('distinct connections mode', () => {
     `);
   });
 });
+
+describe('keepAlive', () => {
+  // subscribes to a stream that never emits and returns a function that
+  // advances the fake clock and reports how many pings arrived meanwhile
+  async function subscribeToPing(opts: Parameters<typeof createTHandler>[0]) {
+    const { handler } = createTHandler(opts);
+    const [stream, init] = await handler('POST', {
+      headers: {
+        accept: 'text/event-stream',
+      },
+      body: { query: 'subscription { ping(key: "keepAlive") }' },
+    });
+    expect(init.status).toBe(200);
+    assertAsyncGenerator(stream);
+
+    // flushed right away because some browsers dont accept the header flush
+    await expect(stream.next()).resolves.toEqual({
+      done: false,
+      value: ':\n\n',
+    });
+
+    let pings = 0;
+    void (async () => {
+      for await (const msg of stream) {
+        if (msg === ':\n\n') pings++;
+      }
+    })();
+
+    return {
+      async pingsAfter(ms: number) {
+        await vitest.advanceTimersByTimeAsync(ms);
+        return pings;
+      },
+      stop: () => stream.return(),
+    };
+  }
+
+  it('should ping every 12 seconds by default', async () => {
+    vitest.useFakeTimers();
+    try {
+      const sub = await subscribeToPing({});
+
+      expect(await sub.pingsAfter(11_999)).toBe(0);
+      expect(await sub.pingsAfter(1)).toBe(1);
+      expect(await sub.pingsAfter(12_000)).toBe(2);
+
+      await sub.stop();
+    } finally {
+      vitest.useRealTimers();
+    }
+  });
+
+  it('should ping at the configured interval', async () => {
+    vitest.useFakeTimers();
+    try {
+      const sub = await subscribeToPing({ keepAlive: 5_000 });
+
+      expect(await sub.pingsAfter(4_999)).toBe(0);
+      expect(await sub.pingsAfter(1)).toBe(1);
+      expect(await sub.pingsAfter(5_000)).toBe(2);
+
+      await sub.stop();
+    } finally {
+      vitest.useRealTimers();
+    }
+  });
+
+  it('should not ping when keepAlive is 0', async () => {
+    vitest.useFakeTimers();
+    try {
+      const sub = await subscribeToPing({ keepAlive: 0 });
+
+      expect(await sub.pingsAfter(120_000)).toBe(0);
+
+      await sub.stop();
+    } finally {
+      vitest.useRealTimers();
+    }
+  });
+});
