@@ -402,6 +402,39 @@ describe('single connection mode', () => {
   });
 
   describe('non-lazy', () => {
+    it('should reconnect when the server closes an idle connection', async () => {
+      const handler = createHandler({ schema });
+      let streams = 0,
+        endStream = noop;
+      const [url] = startDisposableServer(
+        http.createServer(async (req, res) => {
+          if (req.headers.accept === 'text/event-stream') {
+            streams++;
+            endStream = () => res.end();
+          }
+          await handler(req, res);
+        }),
+      );
+
+      const client = createClient({
+        singleConnection: true,
+        lazy: false,
+        url,
+        fetchFn: fetch,
+        retry: () => Promise.resolve(),
+        onNonLazyError: noop, // avoiding premature close errors
+      });
+
+      await vitest.waitFor(() => expect(streams).toBe(1));
+      endStream();
+      await vitest.waitFor(() => expect(streams).toBe(2));
+
+      const sub = tsubscribe(client, { query: '{ getValue }' });
+      await Promise.race([sub.throwOnError(), sub.waitForNext()]);
+
+      client.dispose();
+    });
+
     it('should connect as soon as the client is created and disconnect when disposed', async () => {
       const { fetch, waitForRequest } = createTFetch();
 

@@ -384,7 +384,8 @@ export function createClient<SingleConnection extends boolean = false>(
           clientOn?.connecting?.(!!retryingErr);
 
           // we must create a new controller here because lazy mode aborts currently active ones
-          connCtrl = new AbortControllerImpl();
+          const ctrl = new AbortControllerImpl();
+          connCtrl = ctrl;
           const unlistenDispose = client.onDispose(() => connCtrl.abort());
           connCtrl.signal.addEventListener('abort', () => {
             unlistenDispose();
@@ -440,7 +441,10 @@ export function createClient<SingleConnection extends boolean = false>(
 
           clientOn?.connected?.(!!retryingErr);
 
-          connected.waitForThrow().catch(() => (conn = undefined));
+          connected.waitForThrow().catch(() => {
+            // a newer connection might already be in place
+            if (connCtrl === ctrl) conn = undefined;
+          });
 
           return connected;
         })()));
@@ -927,7 +931,7 @@ async function connect<SingleConnection extends boolean>(
   if (!res.body) throw new Error('Missing response body');
 
   let error: unknown = null;
-  let waitingForThrow: ((error: unknown) => void) | undefined;
+  const waitingForThrow: ((error: unknown) => void)[] = [];
   (async () => {
     try {
       const parse = createParser<SingleConnection>();
@@ -984,20 +988,18 @@ async function connect<SingleConnection extends boolean>(
         }
       }
 
-      // some browsers (like Safari) closes the connection without errors even on abrupt server shutdowns,
-      // we therefore make sure that no stream is active and waiting for results (not completed)
-      if (Object.keys(waiting).length) {
-        throw new Error('Connection closed while having active streams');
-      }
+      // the connection cannot be used anymore once closed, even if the server closed it gracefully or there
+      // are no active streams at the moment. streams that have completed wont observe the error because
+      // the queued results are always flushed first
+      throw new Error(
+        Object.keys(waiting).length
+          ? 'Connection closed while having active streams'
+          : 'Connection closed',
+      );
     } catch (err) {
-      if (!error && Object.keys(waiting).length) {
-        // we assume the error is most likely a NetworkError because there are listeners waiting for events.
-        // additionally, the `error` is another indicator because we set it early if the error is considered fatal
-        error = new NetworkError(err);
-      } else {
-        error = err;
-      }
-      waitingForThrow?.(error);
+      // `error` is set early if the error is considered fatal, all other errors are caused by the connection
+      if (!error) error = new NetworkError(err);
+      for (const reject of waitingForThrow) reject(error);
     } finally {
       Object.values(waiting).forEach(({ proceed }) => proceed());
     }
@@ -1009,7 +1011,7 @@ async function connect<SingleConnection extends boolean>(
     waitForThrow: () =>
       new Promise((_, reject) => {
         if (error) return reject(error);
-        waitingForThrow = reject;
+        waitingForThrow.push(reject);
       }),
     async *getResults(options) {
       const { signal, operationId = '' } = options ?? {};
