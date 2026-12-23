@@ -479,6 +479,49 @@ describe('single connection mode', () => {
     stream.return(undefined);
   });
 
+  it.each([
+    { name: 'is invalid', query: '{ notExists }' },
+    { name: 'cannot be parsed', query: '{' },
+    { name: 'fails to prepare', query: '{ getValue }', throwIn: 'context' },
+    { name: 'fails to execute', query: '{ getValue }', throwIn: 'execute' },
+  ])(
+    'should release the operation id when the operation $name',
+    async ({ query, throwIn }) => {
+      let shouldThrow = !!throwIn;
+      function maybeThrow(where: string) {
+        if (shouldThrow && throwIn === where) {
+          shouldThrow = false;
+          throw new Error('Kaboom!');
+        }
+      }
+      const { handler } = createTHandler({
+        context: () => maybeThrow('context') as undefined,
+        execute: () => {
+          maybeThrow('execute');
+          return { data: { getValue: 'value' } };
+        },
+      });
+
+      const [token] = await handler('PUT');
+      assertString(token);
+      const operate = (query: string) =>
+        handler('POST', {
+          headers: { [TOKEN_HEADER_KEY]: token },
+          body: { query, extensions: { operationId: '1' } },
+        });
+
+      if (throwIn) {
+        await expect(operate(query)).rejects.toThrow('Kaboom!');
+      } else {
+        const [, init] = await operate(query);
+        expect(init.status).toBe(400);
+      }
+
+      const [, init] = await operate('{ getValue }');
+      expect(init.status).toBe(202);
+    },
+  );
+
   it('should report subscription errors to the stream', async () => {
     const { handler } = createTHandler();
 

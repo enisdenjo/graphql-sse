@@ -967,8 +967,18 @@ export function createHandler<
     // reserve space for the operation through ID
     stream.ops[opId] = null;
 
-    const prepared = await prepare(req, params);
-    if (isResponse(prepared)) return prepared;
+    let prepared: Awaited<ReturnType<typeof prepare>>;
+    try {
+      prepared = await prepare(req, params);
+    } catch (err) {
+      delete stream.ops[opId];
+      throw err;
+    }
+    if (isResponse(prepared)) {
+      // the operation wont be executed, release the reservation
+      delete stream.ops[opId];
+      return prepared;
+    }
 
     // operation might have completed before prepared
     if (!(opId in stream.ops)) {
@@ -981,7 +991,13 @@ export function createHandler<
       ];
     }
 
-    const result = await prepared.perform();
+    let result: Awaited<OperationResult>;
+    try {
+      result = await prepared.perform();
+    } catch (err) {
+      delete stream.ops[opId];
+      throw err;
+    }
 
     // operation might have completed before performed
     if (!(opId in stream.ops)) {
