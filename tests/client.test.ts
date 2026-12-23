@@ -264,6 +264,36 @@ describe('single connection mode', () => {
     await sub.waitForComplete();
   });
 
+  it('should complete subscriptions when the url has search parameters', async () => {
+    const { fetch, waitForOperation, waitForRequest } = createTFetch();
+
+    const client = createClient({
+      singleConnection: true,
+      url: 'http://localhost/?some=param#hash',
+      fetchFn: fetch,
+      retryAttempts: 0,
+      generateID: () => 'a&b',
+    });
+
+    const sub = tsubscribe(client, {
+      query: `subscription { ping(key: "${Math.random()}") }`,
+    });
+    await waitForOperation();
+    for (const method of ['PUT', 'GET', 'POST']) {
+      expect((await waitForRequest()).method).toBe(method);
+    }
+
+    sub.dispose();
+
+    const req = await waitForRequest();
+    expect(req.method).toBe('DELETE');
+    const { searchParams } = new URL(req.url);
+    expect(searchParams.get('some')).toBe('param');
+    expect(searchParams.get('operationId')).toBe('a&b');
+
+    await Promise.race([sub.throwOnError(), sub.waitForComplete()]);
+  });
+
   it('should complete subscriptions when disposing them', async () => {
     const { fetch } = createTFetch();
 

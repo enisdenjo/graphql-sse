@@ -633,7 +633,7 @@ export function createClient<SingleConnection extends boolean = false>(
             const unlisten = client.onDispose(() => control.abort());
             let res;
             try {
-              res = await fetchFn(url + '?operationId=' + operationId, {
+              res = await fetchFn(withOperationId(url, operationId), {
                 signal: control.signal,
                 method: 'DELETE',
                 credentials,
@@ -1042,6 +1042,17 @@ async function connect<SingleConnection extends boolean>(
       }
     },
   };
+}
+
+/** Adds the operation ID to the search parameters of the URL, which might already have some. */
+function withOperationId(url: string, operationId: string): string {
+  const [urlWithoutHash] = url.split('#');
+  return (
+    urlWithoutHash +
+    (urlWithoutHash.includes('?') ? '&' : '?') +
+    'operationId=' +
+    encodeURIComponent(operationId)
+  );
 }
 
 /** Isomorphic ReadableStream to AsyncIterator converter. */
