@@ -1,10 +1,15 @@
 import { vitest, it, expect, describe } from 'vitest';
 import http from 'http';
-import { createClient, StreamMessage, StreamEvent } from '../src/client';
+import {
+  createClient,
+  NetworkError,
+  StreamMessage,
+  StreamEvent,
+} from '../src/client';
 import { createTFetch } from './utils/tfetch';
 import { tsubscribe } from './utils/tsubscribe';
 import { pong } from './fixtures/simple';
-import { sleep } from './utils/testkit';
+import { queue, sleep } from './utils/testkit';
 import { createHandler } from '../src/use/http';
 import { schema } from './fixtures/simple';
 import EventSource from 'eventsource';
@@ -422,6 +427,108 @@ describe('single connection mode', () => {
       client.dispose();
 
       expect(stream.signal.aborted).toBeTruthy();
+    });
+
+    it('should respect retry attempts when operation requests fail', async () => {
+      const { fetch } = createTFetch();
+
+      let posts = 0;
+      const client = createClient({
+        singleConnection: true,
+        lazy: false,
+        url: 'http://localhost',
+        fetchFn: (input: RequestInfo, init?: RequestInit) => {
+          if (init?.method === 'POST' && ++posts > 10) {
+            // hang to avoid retrying forever
+            return new Promise(noop);
+          }
+          return fetch(input, init);
+        },
+        retryAttempts: 2,
+        retry: () => Promise.resolve(),
+        onNonLazyError: noop, // avoiding premature close errors
+      });
+
+      const sub = tsubscribe(client, { query: '{ notExists }' });
+      const err = await Promise.race([sub.waitForError(), sleep(100)]);
+      expect(posts).toBe(3); // initial request + 2 retries
+      expect(err).toBeInstanceOf(NetworkError);
+
+      client.dispose();
+    });
+
+    it('should keep the connection when disposing a subscription waiting for retry', async () => {
+      const { fetch, waitForRequest } = createTFetch();
+
+      const retrying = queue<void>();
+      let continueRetry = noop;
+      const client = createClient({
+        singleConnection: true,
+        lazy: false,
+        url: 'http://localhost',
+        fetchFn: fetch,
+        retry: () => {
+          retrying.add();
+          return new Promise((resolve) => (continueRetry = resolve));
+        },
+        onNonLazyError: noop, // avoiding premature close errors
+      });
+      await waitForRequest(); // reservation
+      const stream = await waitForRequest();
+
+      const sub = tsubscribe(client, { query: '{ notExists }' });
+      await retrying.next();
+      sub.dispose();
+      continueRetry();
+      await sub.waitForComplete();
+      expect(stream.signal.aborted).toBeFalsy();
+
+      const nextSub = tsubscribe(client, { query: '{ getValue }' });
+      await Promise.race([nextSub.throwOnError(), nextSub.waitForNext()]);
+
+      client.dispose();
+    });
+
+    it('should not count reconnects as failed operation requests', async () => {
+      const { fetch, waitForOperation, dispose } = createTFetch();
+
+      const retries: number[] = [];
+      const client = createClient({
+        singleConnection: true,
+        lazy: false,
+        url: 'http://localhost',
+        fetchFn: fetch,
+        retryAttempts: 2,
+        retry: async (n) => {
+          retries.push(n);
+        },
+        onNonLazyError: noop, // avoiding premature close errors
+      });
+
+      const pingKey = Math.random().toString();
+      const quiet = tsubscribe(client, {
+        query: `subscription { ping(key: "${Math.random()}") }`,
+      });
+      const chatty = tsubscribe(client, {
+        query: `subscription { ping(key: "${pingKey}") }`,
+      });
+      let quietErr: unknown;
+      quiet.waitForError().then((err) => (quietErr = err));
+
+      for (let i = 0; i < 4; i++) {
+        await waitForOperation();
+        await waitForOperation();
+        pong(pingKey);
+        await chatty.waitForNext();
+        await dispose(); // connection drops
+      }
+      await waitForOperation();
+      await waitForOperation();
+
+      expect(quietErr).toBeUndefined();
+      expect(retries).toEqual([0, 0, 0, 0]);
+
+      client.dispose();
     });
   });
 
