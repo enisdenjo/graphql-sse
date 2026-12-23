@@ -603,11 +603,14 @@ export function createClient<SingleConnection extends boolean = false>(
         extensions: { ...request.extensions, operationId },
       };
 
-      let complete: (() => Promise<void>) | null = null;
+      let complete: (() => Promise<void>) | null = null,
+        requestRetries = 0; // retries of failed requests over an established connection
       for (;;) {
         complete = null;
+        let requestFailed = false;
         try {
           const { url, headers, getResults } = await getOrConnect();
+          requestFailed = true; // until accepted
 
           let res;
           try {
@@ -627,6 +630,8 @@ export function createClient<SingleConnection extends boolean = false>(
             throw new NetworkError(err);
           }
           if (res.status !== 202) throw new NetworkError(res);
+          requestFailed = false;
+          requestRetries = 0;
 
           complete = async () => {
             const control = new AbortControllerImpl();
@@ -684,13 +689,27 @@ export function createClient<SingleConnection extends boolean = false>(
           }
 
           // retries are not allowed or we tried to many times, report error
-          if (!retryAttempts || retries >= retryAttempts) {
+          if (
+            !retryAttempts ||
+            retries >= retryAttempts ||
+            requestRetries >= retryAttempts
+          ) {
             control.abort(); // TODO: tests for making sure the control's aborted
             throw err;
           }
 
           // try again
-          retryingErr = err;
+          if (!lazy && requestFailed) {
+            // the connection is kept in non-lazy mode, so reconnecting
+            // wont wait for, or count, the retry
+            await retry(requestRetries);
+            requestRetries++;
+
+            // subscription might've been disposed while waiting for retry
+            if (control.signal.aborted) return;
+          } else {
+            retryingErr = err;
+          }
         } finally {
           // release lock if subscription is aborted
           if (control.signal.aborted && --locks === 0) {
