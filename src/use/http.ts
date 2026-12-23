@@ -71,6 +71,8 @@ export function createHandler<Context extends OperationContext = undefined>(
       body: () =>
         new Promise((resolve, reject) => {
           let body = '';
+          // decode through the stream because a multi-byte character may be split between chunks
+          req.setEncoding('utf8');
           req.on('data', (chunk) => (body += chunk));
           req.once('error', reject);
           req.once('end', () => {
