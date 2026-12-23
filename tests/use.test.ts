@@ -341,3 +341,41 @@ it.each([
     await expect(handled).resolves.toBe(true);
   }
 });
+
+it("should respond with the correct status when there is no body with 'koa' handler", async () => {
+  const app = new Koa();
+  app.use(mount('/', createKoaHandler({ schema })));
+  const server = app.listen({ port: 0 });
+  makeDisposeForServer(server);
+  const url = `http://localhost:${(server.address() as net.AddressInfo).port}`;
+
+  const notAcceptable = await fetch(url, {
+    method: 'PUT',
+    headers: { accept: 'image/png' },
+  });
+  expect(notAcceptable.status).toBe(406);
+
+  const token = await (await fetch(url, { method: 'PUT' })).text();
+  const headers = {
+    'x-graphql-event-stream-token': token,
+    'content-type': 'application/json',
+  };
+
+  const accepted = await fetch(url, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      query: '{ getValue }',
+      extensions: { operationId: '1' },
+    }),
+  });
+  expect(accepted.status).toBe(202);
+  expect(accepted.statusText).toBe('Accepted');
+  await expect(accepted.text()).resolves.toBe('');
+
+  const completed = await fetch(`${url}?operationId=1`, {
+    method: 'DELETE',
+    headers,
+  });
+  expect(completed.status).toBe(200);
+});

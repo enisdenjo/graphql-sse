@@ -111,6 +111,9 @@ export function createHandler<
 
     if (!body || typeof body === 'string') {
       ctx.body = body;
+      // koa changes the status to 204 when setting an empty body
+      ctx.response.status = init.status;
+      ctx.response.message = init.statusText;
       return;
     }
 
