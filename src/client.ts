@@ -755,7 +755,7 @@ export function createClient<SingleConnection extends boolean = false>(
 
       const iterator = (async function* iterator() {
         for (;;) {
-          if (!pending.length) {
+          if (!pending.length && !deferred.done) {
             // only wait if there are no pending messages available
             await new Promise<void>((resolve) => (deferred.resolve = resolve));
           }

@@ -963,6 +963,34 @@ describe('iterate', () => {
     );
   });
 
+  it('should settle when the subscription ended before iterating', async () => {
+    const { fetch } = createTFetch({
+      // completes without emitting any result
+      subscribe: async function* () {
+        return;
+      },
+    });
+
+    const completing = createClient({
+      url: 'http://localhost',
+      fetchFn: fetch,
+      retryAttempts: 0,
+    }).iterate({ query: 'subscription { greetings }' });
+    const failing = createClient({
+      url: 'http://localhost',
+      fetchFn: () => Promise.reject(new Error('Kaboom!')),
+      retryAttempts: 0,
+    }).iterate({ query: '{ getValue }' });
+
+    await sleep(20);
+
+    await expect(completing.next()).resolves.toEqual({
+      done: true,
+      value: undefined,
+    });
+    await expect(failing.next()).rejects.toThrow('Kaboom!');
+  });
+
   it('should complete subscription when iterator loop breaks', async () => {
     const { fetch, waitForRequest } = createTFetch();
 
