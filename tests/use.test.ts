@@ -239,6 +239,41 @@ it.each(adapters)(
   },
 );
 
+it.each(adapters)(
+  'should decode multi-byte characters split between body chunks with $name handler',
+  async ({ startServer }) => {
+    const [url] = await startServer();
+
+    // the invalid value is included in the validation error, use it to observe the parsed body
+    const body = Buffer.from(
+      JSON.stringify({ query: '{ getValue @skip(if: "€") }' }),
+    );
+    const splitAt = body.indexOf(Buffer.from('€')) + 1; // in the middle of the character
+
+    const req = http.request(url, {
+      method: 'POST',
+      headers: {
+        accept: 'text/event-stream',
+        'content-type': 'application/json',
+        'content-length': body.byteLength,
+      },
+    });
+    const response = new Promise<http.IncomingMessage>((resolve, reject) => {
+      req.once('response', resolve);
+      req.once('error', reject);
+    });
+    req.write(body.subarray(0, splitAt));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    req.end(body.subarray(splitAt));
+
+    let received = '';
+    for await (const chunk of (await response).setEncoding('utf8')) {
+      received += chunk;
+    }
+    expect(received).toContain('non boolean value: \\"€\\"');
+  },
+);
+
 it("should include middleware headers with 'fastify' handler", async () => {
   const fastify = Fastify();
 

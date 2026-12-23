@@ -94,6 +94,8 @@ export function createHandler<
 
         return new Promise<string>((resolve) => {
           let body = '';
+          // decode through the stream because a multi-byte character may be split between chunks
+          ctx.req.setEncoding('utf8');
           ctx.req.on('data', (chunk) => (body += chunk));
           ctx.req.on('end', () => resolve(body));
         });
