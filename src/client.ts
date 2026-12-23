@@ -422,11 +422,12 @@ export function createClient<SingleConnection extends boolean = false>(
           if (res.status !== 201) throw new NetworkError(res);
 
           const token = await res.text();
-          headers[TOKEN_HEADER_KEY] = token;
+          // dont mutate the provided headers, they may be reused
+          const headersWithToken = { ...headers, [TOKEN_HEADER_KEY]: token };
 
           const connected = await connect({
             signal: connCtrl.signal,
-            headers,
+            headers: headersWithToken,
             credentials,
             referrer,
             referrerPolicy,

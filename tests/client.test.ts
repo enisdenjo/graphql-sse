@@ -328,6 +328,34 @@ describe('single connection mode', () => {
     expect(abortCalls).toBe(callsBeforeDispose);
   });
 
+  it('should not mutate the provided headers', async () => {
+    const { fetch } = createTFetch();
+
+    const headers = { 'x-some': 'header' };
+    const createSingleClient = () =>
+      createClient({
+        singleConnection: true,
+        lazyCloseTimeout: 1000, // keep the connection open
+        url: 'http://localhost',
+        fetchFn: fetch,
+        retryAttempts: 0,
+        headers,
+      });
+
+    const client1 = createSingleClient();
+    const sub1 = tsubscribe(client1, { query: '{ getValue }' });
+    await Promise.race([sub1.throwOnError(), sub1.waitForComplete()]);
+    expect(headers).toEqual({ 'x-some': 'header' });
+
+    // another client sharing the headers gets its own stream
+    const client2 = createSingleClient();
+    const sub2 = tsubscribe(client2, { query: '{ getValue }' });
+    await Promise.race([sub2.throwOnError(), sub2.waitForComplete()]);
+
+    client1.dispose();
+    client2.dispose();
+  });
+
   describe('lazy', () => {
     it('should connect on first subscribe and disconnect on last complete', async () => {
       const { fetch, waitForOperation, waitForRequest } = createTFetch();
