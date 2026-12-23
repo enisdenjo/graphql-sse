@@ -445,11 +445,12 @@ export function createHandler<
         if (typeof token === 'string') delete streams[token];
 
         // complete all operations and flush messages queue before ending the stream
-        for (const op of Object.values(ops)) {
-          if (isAsyncGenerator(op)) {
-            await op.return(undefined);
-          }
-        }
+        // all at once, because an operation might not be able to return before it emits again
+        await Promise.all(
+          Object.values(ops).map((op) =>
+            isAsyncGenerator(op) ? op.return(undefined) : undefined,
+          ),
+        );
       }
 
       const iterator = (async function* iterator() {
