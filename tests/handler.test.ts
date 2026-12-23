@@ -6,7 +6,7 @@ import {
   assertAsyncGenerator,
 } from './utils/thandler';
 import { schema } from './fixtures/simple';
-import { TOKEN_HEADER_KEY } from '../src/common';
+import { ExecutionResult, TOKEN_HEADER_KEY } from '../src/common';
 
 it('should only accept valid accept headers', async () => {
   const { handler } = createTHandler();
@@ -430,6 +430,61 @@ describe('single connection mode', () => {
   });
 
   it.todo('should stream operations even if event stream connects late');
+
+  it('should complete all operations when the stream closes even if some are stuck', async () => {
+    let returned = false;
+    const { handler } = createTHandler({
+      subscribe: ({ operationName }) =>
+        operationName === 'Stuck'
+          ? // returns only after the pending promise settles
+            (async function* () {
+              await new Promise(() => {
+                // never emits
+              });
+              yield {};
+            })()
+          : ({
+              [Symbol.asyncIterator]() {
+                return this;
+              },
+              next: () =>
+                new Promise(() => {
+                  // never emits
+                }),
+              async return() {
+                returned = true;
+                return { done: true, value: undefined };
+              },
+              async throw() {
+                return { done: true, value: undefined };
+              },
+            } as unknown as AsyncGenerator<ExecutionResult>),
+    });
+
+    const [token] = await handler('PUT');
+    assertString(token);
+    const headers = { [TOKEN_HEADER_KEY]: token };
+    const [stream] = await handler('GET', {
+      headers: { ...headers, accept: 'text/event-stream' },
+    });
+    assertAsyncGenerator(stream);
+
+    for (const operationName of ['Stuck', 'Responsive']) {
+      const [, init] = await handler('POST', {
+        headers,
+        body: {
+          operationName,
+          query: `subscription ${operationName} { greetings }`,
+          extensions: { operationId: operationName },
+        },
+      });
+      expect(init.status).toBe(202);
+    }
+
+    stream.return(undefined);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(returned).toBeTruthy();
+  });
 
   it('should report validation issues to operation request', async () => {
     const { handler } = createTHandler();
