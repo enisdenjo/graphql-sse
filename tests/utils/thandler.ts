@@ -14,7 +14,7 @@ export interface THandler extends TestKit {
     req?: {
       search?: URLSearchParams;
       headers?: Record<string, string>;
-      body?: RequestParams;
+      body?: RequestParams | (() => Promise<RequestParams>);
     },
   ): Promise<Response>;
   waitForRequest(): Promise<Request>;

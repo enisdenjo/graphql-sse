@@ -528,11 +528,15 @@ export function createHandler<
       isFinite(reservationTimeout)
     ) {
       // the client might never connect, dont keep the reservation forever
-      reservation = setTimeout(() => {
-        msgs.iterator.return(undefined).catch(() => {
-          // nobody is connected, there is no one to report the error to
-        });
-      }, reservationTimeout);
+      reservation = setTimeout(
+        () => {
+          msgs.iterator.return(undefined).catch(() => {
+            // nobody is connected, there is no one to report the error to
+          });
+        },
+        // a timer cant wait any longer than this, it would fire immediately
+        Math.min(reservationTimeout, 2 ** 31 - 1),
+      );
       // a pending reservation shouldnt keep the process running (only in Node)
       if (typeof reservation === 'object') reservation.unref?.();
     }
@@ -973,6 +977,22 @@ export function createHandler<
     const paramsOrResponse = await parseReq(req);
     if (isResponse(paramsOrResponse)) return paramsOrResponse;
     const params = paramsOrResponse;
+
+    // the stream might have been disposed in the meantime
+    if (streams[token] !== stream) {
+      return [
+        JSON.stringify({
+          errors: [{ message: 'Stream not found' }],
+        }),
+        {
+          status: 404,
+          statusText: 'Not Found',
+          headers: {
+            'content-type': 'application/json; charset=utf-8',
+          },
+        },
+      ];
+    }
 
     const opId = String(params.extensions?.operationId ?? '');
     if (!opId) {
