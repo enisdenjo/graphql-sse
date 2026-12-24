@@ -1,9 +1,10 @@
-import { describe, it, expect, vitest } from 'vitest';
+import { describe, it, expect, vitest, beforeEach, afterEach } from 'vitest';
 import { parse, execute, GraphQLError } from 'graphql';
 import {
   createTHandler,
   assertString,
   assertAsyncGenerator,
+  THandler,
 } from './utils/thandler';
 import { schema } from './fixtures/simple';
 import { TOKEN_HEADER_KEY } from '../src/common';
@@ -525,6 +526,175 @@ describe('single connection mode', () => {
     `);
 
     stream.return(undefined);
+  });
+
+  describe('reservations', () => {
+    beforeEach(() => {
+      vitest.useFakeTimers();
+    });
+    afterEach(() => {
+      vitest.useRealTimers();
+    });
+
+    async function reserve(handler: THandler['handler']) {
+      const [token] = await handler('PUT');
+      assertString(token);
+      return {
+        connect: () =>
+          handler('GET', {
+            headers: { accept: 'text/event-stream', [TOKEN_HEADER_KEY]: token },
+          }),
+        operate: (
+          operationId: string,
+          query: string | (() => Promise<string>),
+        ) => {
+          const params = (query: string) => ({
+            query,
+            extensions: { operationId },
+          });
+          return handler('POST', {
+            headers: { [TOKEN_HEADER_KEY]: token },
+            body:
+              typeof query === 'string'
+                ? params(query)
+                : () => query().then(params),
+          });
+        },
+      };
+    }
+
+    it('should be dropped if the client does not connect in time', async () => {
+      const { handler } = createTHandler({ reservationTimeout: 1_000 });
+      const { operate } = await reserve(handler);
+
+      await vitest.advanceTimersByTimeAsync(999);
+      let [, init] = await operate('1', '{ getValue }');
+      expect(init.status).toBe(202);
+
+      await vitest.advanceTimersByTimeAsync(1);
+      [, init] = await operate('2', '{ getValue }');
+      expect(init.status).toBe(404);
+    });
+
+    it('should free up the token of a client that never connected', async () => {
+      const { handler } = createTHandler({
+        reservationTimeout: 1_000,
+        authenticate: () => 'session',
+      });
+      let [, init] = await handler('PUT');
+      expect(init.status).toBe(201);
+      [, init] = await handler('PUT');
+      expect(init.status).toBe(409);
+
+      await vitest.advanceTimersByTimeAsync(1_000);
+      [, init] = await handler('PUT');
+      expect(init.status).toBe(201);
+    });
+
+    it('should complete operations when dropped', async () => {
+      const source = {
+        next: () => new Promise<never>(() => {}),
+        return: vitest.fn(async () => ({ done: true, value: undefined })),
+        throw: vitest.fn(),
+        [Symbol.asyncIterator]() {
+          return this;
+        },
+      };
+      const { handler } = createTHandler({
+        reservationTimeout: 1_000,
+        subscribe: () => source as never,
+      });
+      const { operate } = await reserve(handler);
+      const [, init] = await operate('1', 'subscription { greetings }');
+      expect(init.status).toBe(202);
+
+      await vitest.advanceTimersByTimeAsync(1_000);
+      expect(source.return).toHaveBeenCalledTimes(1);
+    });
+
+    it('should not start operations that were being prepared when dropped', async () => {
+      const subscribe = vitest.fn();
+      const { handler } = createTHandler({
+        reservationTimeout: 1_000,
+        onSubscribe: () => new Promise((resolve) => setTimeout(resolve, 2_000)),
+        subscribe,
+      });
+      const { operate } = await reserve(handler);
+      const operating = operate('1', 'subscription { greetings }');
+
+      await vitest.advanceTimersByTimeAsync(2_000);
+      const [, init] = await operating;
+      expect(init.status).toBe(204);
+      expect(subscribe).not.toHaveBeenCalled();
+    });
+
+    it('should not accept operations that were still being read when dropped', async () => {
+      const subscribe = vitest.fn();
+      const { handler } = createTHandler({
+        reservationTimeout: 1_000,
+        subscribe,
+      });
+      const { operate } = await reserve(handler);
+      const operating = operate('1', () =>
+        new Promise((resolve) => setTimeout(resolve, 2_000)).then(
+          () => 'subscription { greetings }',
+        ),
+      );
+
+      await vitest.advanceTimersByTimeAsync(2_000);
+      const [, init] = await operating;
+      expect(init.status).toBe(404);
+      expect(subscribe).not.toHaveBeenCalled();
+    });
+
+    it('should not be dropped once the client connected', async () => {
+      const { handler } = createTHandler({ reservationTimeout: 1_000 });
+      const { connect, operate } = await reserve(handler);
+      const [stream, connectInit] = await connect();
+      assertAsyncGenerator(stream);
+      expect(connectInit.status).toBe(200);
+
+      await vitest.advanceTimersByTimeAsync(10_000);
+      const [, init] = await operate('1', '{ getValue }');
+      expect(init.status).toBe(202);
+      await stream.return(undefined);
+    });
+
+    it('should not accept a connection if dropped while connecting', async () => {
+      const { handler } = createTHandler({
+        reservationTimeout: 1_000,
+        onConnect: () => new Promise((resolve) => setTimeout(resolve, 2_000)),
+      });
+      const { connect } = await reserve(handler);
+      const connecting = connect();
+      await vitest.advanceTimersByTimeAsync(2_000);
+      const [, init] = await connecting;
+      expect(init.status).toBe(400);
+      expect(vitest.getTimerCount()).toBe(0);
+    });
+
+    it('should not be dropped right away if the timeout is too long for a timer', async () => {
+      const { handler } = createTHandler({
+        reservationTimeout: Number.MAX_SAFE_INTEGER,
+      });
+      const { operate } = await reserve(handler);
+
+      await vitest.advanceTimersByTimeAsync(60_000);
+      const [, init] = await operate('1', '{ getValue }');
+      expect(init.status).toBe(202);
+    });
+
+    it.each([0, Infinity])(
+      'should wait indefinitely if the timeout is %s',
+      async (reservationTimeout) => {
+        const { handler } = createTHandler({ reservationTimeout });
+        const { operate } = await reserve(handler);
+        expect(vitest.getTimerCount()).toBe(0);
+
+        const [, init] = await operate('1', '{ getValue }');
+        expect(init.status).toBe(202);
+      },
+    );
   });
 });
 

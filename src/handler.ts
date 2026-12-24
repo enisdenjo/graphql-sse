@@ -326,6 +326,18 @@ export interface HandlerOptions<
     ctx: Context,
     req: Request<RequestRaw, RequestContext>,
   ) => Promise<void> | void;
+  /**
+   * The amount of time, in milliseconds, for which a reserved event stream
+   * waits for the client to connect when using the "single connection mode".
+   *
+   * If the client does not connect in time, the reservation is dropped: its token
+   * is not valid anymore and the operations started with it are completed.
+   *
+   * Set the value to `Infinity` or `0` to wait indefinitely.
+   *
+   * @default 30_000 // 30 seconds
+   */
+  reservationTimeout?: number;
 }
 
 /**
@@ -385,6 +397,7 @@ export function createHandler<
     onOperation,
     onNext,
     onComplete,
+    reservationTimeout = 30_000,
   } = options;
 
   interface Stream {
@@ -428,6 +441,7 @@ export function createHandler<
     > = {};
 
     let pinger: ReturnType<typeof setInterval>;
+    let reservation: ReturnType<typeof setTimeout> | undefined;
     const msgs = (() => {
       const pending: string[] = [];
       const deferred = {
@@ -440,9 +454,15 @@ export function createHandler<
 
       async function dispose() {
         clearInterval(pinger);
+        clearTimeout(reservation);
 
         // make room for another potential stream while this one is being disposed
         if (typeof token === 'string') delete streams[token];
+
+        // operations that are still being prepared shouldnt start anymore
+        for (const [id, op] of Object.entries(ops)) {
+          if (!op) delete ops[id];
+        }
 
         // complete all operations and flush messages queue before ending the stream
         for (const op of Object.values(ops)) {
@@ -502,6 +522,25 @@ export function createHandler<
       };
     })();
 
+    if (
+      typeof token === 'string' &&
+      reservationTimeout > 0 &&
+      isFinite(reservationTimeout)
+    ) {
+      // the client might never connect, dont keep the reservation forever
+      reservation = setTimeout(
+        () => {
+          msgs.iterator.return(undefined).catch(() => {
+            // nobody is connected, there is no one to report the error to
+          });
+        },
+        // a timer cant wait any longer than this, it would fire immediately
+        Math.min(reservationTimeout, 2 ** 31 - 1),
+      );
+      // a pending reservation shouldnt keep the process running (only in Node)
+      if (typeof reservation === 'object') reservation.unref?.();
+    }
+
     let subscribed = false;
     return {
       get open() {
@@ -510,6 +549,7 @@ export function createHandler<
       ops,
       subscribe() {
         subscribed = true;
+        clearTimeout(reservation);
 
         // write an empty message because some browsers (like Firefox and Safari)
         // dont accept the header flush
@@ -736,11 +776,15 @@ export function createHandler<
     // TODO: make accept detection more resilient
     const accept = req.headers.get('accept') || '*/*';
 
-    const stream = typeof token === 'string' ? streams[token] : null;
+    let stream: Stream | null =
+      typeof token === 'string' ? streams[token] : null;
 
     if (accept === 'text/event-stream') {
       const maybeResponse = await onConnect?.(req);
       if (isResponse(maybeResponse)) return maybeResponse;
+
+      // the reservation might have been dropped in the meantime
+      if (typeof token === 'string' && streams[token] !== stream) stream = null;
 
       // if event stream is not registered, process it directly.
       // this means that distinct connections are used for graphql operations
@@ -933,6 +977,22 @@ export function createHandler<
     const paramsOrResponse = await parseReq(req);
     if (isResponse(paramsOrResponse)) return paramsOrResponse;
     const params = paramsOrResponse;
+
+    // the stream might have been disposed in the meantime
+    if (streams[token] !== stream) {
+      return [
+        JSON.stringify({
+          errors: [{ message: 'Stream not found' }],
+        }),
+        {
+          status: 404,
+          statusText: 'Not Found',
+          headers: {
+            'content-type': 'application/json; charset=utf-8',
+          },
+        },
+      ];
+    }
 
     const opId = String(params.extensions?.operationId ?? '');
     if (!opId) {
